@@ -1127,6 +1127,8 @@ body.solo #general > h2, body.solo #general > .lead { display: none; }
         <div class="row" style="margin-bottom:8px"><label class="switch"><input type="checkbox" data-bind="claude.phoneApprovals"><span></span></label> <span data-i18n="s.claude.askOnPhone">Ask on the phone</span></div>
         <label class="check"><input type="checkbox" data-bind="claude.shareSessionTitles"> <span data-i18n="s.claude.shareSessionTitles">Show Claude Code chat titles on the phone (Claude Code often draws them from your first prompt)</span></label>
         <label class="check"><input type="checkbox" data-bind="claude.watchWsl"> <span data-i18n="s.claude.watchWsl">Also watch Claude Code in WSL: its sessions, and its sign-in for the quota when Windows has none (a stopped distro is never started for this)</span></label>
+        <label class="check"><input type="checkbox" data-bind="claude.remoteHooks"> <span data-i18n="s.claude.remoteHooks">Also take permission prompts and replies from Claude Code on other machines (a server, a NAS, a VM) over Wi-Fi &amp; Tailscale, with their own key</span></label>
+        <div id="claudeRemote" class="hint" style="margin:2px 0 10px 26px" hidden></div>
         <p class="hint" style="margin:10px 0 6px" data-i18n="s.claude.extraDirs">Other Claude Code accounts for the quota, sessions and permission prompts: a label and the folder used as CLAUDE_CONFIG_DIR. Only the label reaches the phone. The label is part of the card id: renaming it changes the id, so pick the account again in widgets set to it.</p>
         <div id="claudeDirList"></div>
         <div style="margin-bottom:10px"><button class="btn sm" id="claudeDirAdd" data-i18n="s.claude.extraDirsAdd">＋ Add an account</button></div>
@@ -4513,6 +4515,46 @@ function playTone(sound) {
 function renderClaudeAnswers() {
   $('claudeTypedAnswers').hidden = !cfg.claude?.answerQuestions;
 }
+// Claude Code on other machines: the key file and the hooks to put there. The hooks hold no key; the key is shown only
+// cut short, and copied whole.
+let claudeRemoteInfo = null, claudeRemoteHost = null;
+function renderClaudeRemote() {
+  const box = $('claudeRemote');
+  box.hidden = !cfg.claude?.remoteHooks;
+  if (box.hidden) return;
+  const info = claudeRemoteInfo;
+  if (!info?.lan || !info.hosts?.length) {
+    box.replaceChildren(h('p', { style: { margin: 0 } }, t('s.claude.remoteNoLan')));
+    return;
+  }
+  const key = cfg.lan?.hookToken || '';
+  const copy = (text, msg) => { navigator.clipboard?.writeText(text); toast(msg || t('s.wh.copied')); };
+  const keyLine = (k) => `umask 077; mkdir -p ~/.claude; printf 'Authorization: Bearer %s\\n' '${k}' > ${info.keyFile}`;
+  if (!info.hosts.includes(claudeRemoteHost)) claudeRemoteHost = info.hosts[0];
+  const snippet = info.snippets?.[claudeRemoteHost] || '';
+  box.replaceChildren(
+    h('p', { style: { margin: '0 0 6px' } }, t('s.claude.remoteHint')),
+    h('div', { class: 'row', style: { gap: '8px', margin: '0 0 8px' } },
+      h('code', {}, key ? key.slice(0, 6) + '…' : tc('(generated on save)')),
+      h('button', { class: 'btn sm', disabled: !key, onclick: () => copy(key, t('s.claude.remoteKeyCopied')) }, t('s.wh.copyKey')),
+      h('button', { class: 'btn sm', onclick: () => { cfg.lan = { ...(cfg.lan || {}), hookToken: '' }; changed(); toast(t('s.claude.remoteKeyOnSave')); renderClaudeRemote(); } }, t('s.k.newKey'))),
+    h('p', { style: { margin: '6px 0 4px' } }, t('s.claude.remoteStep1')),
+    key ? h('code', { class: 'cmdline', id: 'claudeRemoteKeyCmd', title: t('s.wh.clickToCopy'), onclick: () => copy(keyLine(key)) }, keyLine(key.slice(0, 6) + '…'))
+      : h('p', { style: { margin: 0 } }, t('s.claude.remoteSaveFirst')),
+    h('p', { style: { margin: '10px 0 4px' } }, t('s.claude.remoteStep2')),
+    info.hosts.length > 1 ? h('div', { class: 'row', style: { gap: '8px', margin: '0 0 6px' } },
+      h('label', { for: 'claudeRemoteHost' }, t('s.claude.remoteAddress')),
+      h('select', { id: 'claudeRemoteHost', onchange: (e) => { claudeRemoteHost = e.target.value; renderClaudeRemote(); } },
+        ...info.hosts.map((x) => h('option', { value: x, selected: x === claudeRemoteHost }, `${x}:${info.port}`)))) : null,
+    h('pre', { class: 'cmdline', id: 'claudeRemoteSnippet', style: { whiteSpace: 'pre-wrap', maxHeight: '220px', overflow: 'auto' } }, snippet),
+    h('div', { class: 'row', style: { gap: '8px', margin: '6px 0 0' } },
+      h('button', { class: 'btn sm', onclick: () => copy(snippet) }, t('s.claude.remoteCopyHooks'))),
+    h('p', { style: { margin: '8px 0 0' } }, t('s.claude.remoteNote')));
+}
+async function loadClaudeRemote() {
+  try { claudeRemoteInfo = await (await fetch('/api/claude/remote')).json(); } catch (_) { claudeRemoteInfo = null; }
+  renderClaudeRemote();
+}
 // the code switch and the test button only mean something while the notification switch is on
 function renderBridge() {
   const on = !!(cfg.bridge && cfg.bridge.notifications);
@@ -5575,6 +5617,7 @@ function bindForm() {
       if (p === 'lan.enabled') renderLanStatus();
       if (p === 'bridge.notifications') renderBridge();
       if (p === 'claude.answerQuestions') renderClaudeAnswers();
+      if (p === 'claude.remoteHooks') renderClaudeRemote();
       if (p === 'display.controlsSide') renderControlsSide();
       if (TONE_SOUNDS.some((sound) => p === `display.${sound}Sound`)) renderTones();
       if (p === 'photos.source' || p === 'photos.immichUrl' || p === 'photos.immichKey') renderPhotoSource();
@@ -5593,6 +5636,7 @@ function bindForm() {
   renderClaudeDirs();
   renderBridge();
   renderClaudeAnswers();
+  renderClaudeRemote();
   renderControlsSide();
   renderTones();
   renderPhotoSource();
@@ -5713,6 +5757,7 @@ async function loadInfo() {
     $('restartBtn').hidden = !lan.restartNeeded;
     renderUpdate(await (await fetch('/api/update')).json());
     renderWebhooks(lan);
+    loadClaudeRemote();
     const [claudeHook, codexHook, cursorHook, workbuddyHook, piHook] = await Promise.all([
       fetch('/api/claude/hook').then((r) => r.json()),
       fetch('/api/codex/hook').then((r) => r.json()),

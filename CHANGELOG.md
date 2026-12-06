@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Claude Code on another machine** (off by default): with **Also take permission prompts and replies from Claude Code
+  on other machines** on, Claude Code on a server, a NAS or a VM sends its permission prompts, replies and withdrawals
+  to the phone like Claude Code on this computer, over the Wi-Fi port with a key of its own. That **hook key** opens only
+  the three Claude Code hook endpoints, only in the `Authorization` header and only while the switch is on; the phone's
+  key and the webhook key never open them. The settings give the command that saves the key on the other machine and
+  the hooks to add there, with this computer's certificate key pinned. Cards say which machine they come from
+  (**Claude Code · nas**). See [docs/GUIDE.md](docs/GUIDE.md).
 - **GitHub Copilot CLI Remote Approval**: with Copilot CLI's `permissionRequest` hook running
   `copilot-cli-bridge.py approve`, a permission request shows on the phone as the usual Allow / Deny card, and the
   answer goes back to Copilot CLI. A decline, a timeout (120 seconds by default), an unreachable agent or an answer the

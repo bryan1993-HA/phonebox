@@ -11,7 +11,7 @@ Last updated: 2026-11-26 (PhoneBox 0.9.30).
 - **Settings and layouts**: `config.json` in `%APPDATA%\PhoneBox` (Windows), `~/.config/PhoneBox` (Linux) or
   `~/Library/Application Support/PhoneBox` (macOS), plus `data.json` (pushed values and notifications) next to it.
   On macOS and Linux these files are readable only by your user (0600). The local settings API gives the keys and tokens
-  in them (the Wi-Fi and webhook keys, Home Assistant, OBS, Discord, Steam, Spotify, Plex and Immich) only to the
+  in them (the Wi-Fi, webhook and Claude Code hook keys, Home Assistant, OBS, Discord, Steam, Spotify, Plex and Immich) only to the
   settings page in your browser; other requests get the settings without them. This is not a login: a program running on
   this computer can imitate the page (see [SECURITY.md](SECURITY.md)). Private addresses you enter (calendars, feeds,
   cameras with their passwords) and your shortcuts' commands are not left out.
@@ -145,6 +145,13 @@ Last updated: 2026-11-26 (PhoneBox 0.9.30).
   descriptions, which it already showed as text. The choice you tap goes from the phone to the agent and back to Claude
   Code as the hook's answer, on this computer only. With "Also type your own answer on the phone" on too, the phone can
   send a typed answer the same way, which Claude Code acts on like a reply. Nothing is stored or logged.
+- **Claude Code on other machines** (off by default): with Settings › General › "Also take permission prompts and
+  replies from Claude Code on other machines" on, the hooks you add on another machine send this computer's agent, over
+  the Wi-Fi port's HTTPS with the hook key, what the local hooks send on `127.0.0.1`: the permission request (tool,
+  command or file, the folder), the end of each turn and the "went on" events, plus that machine's host name, which
+  labels its cards. They go only between that machine and this computer, on your network or your Tailscale network;
+  the answers go back the same way. Nothing is stored. The phone gets the same card as for a local prompt, with the
+  machine's name.
 - **Grok sessions** (on, the same as Codex): the agent reads recent metadata under `~/.grok/sessions`
   (or `GROK_HOME`) and `active_sessions.json`. The phone gets the project folder, status, model, reasoning
   effort, token counters and times. Prompts, replies, generated titles, turn summaries and costs are not sent.

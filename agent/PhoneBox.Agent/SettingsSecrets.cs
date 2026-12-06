@@ -16,7 +16,7 @@ internal static class SettingsSecrets
 {
     private static readonly (string Section, string Field)[] Fields =
     [
-        ("lan", "token"), ("lan", "webhookToken"),
+        ("lan", "token"), ("lan", "webhookToken"), ("lan", "hookToken"),
         ("homeAssistant", "token"),
         ("obs", "password"),
         ("discord", "clientSecret"),
@@ -54,6 +54,7 @@ internal static class SettingsSecrets
         proposed.Lan ??= new();
         proposed.Lan.Token = Or(proposed.Lan.Token, stored.Lan.Token);
         proposed.Lan.WebhookToken = Or(proposed.Lan.WebhookToken, stored.Lan.WebhookToken);
+        proposed.Lan.HookToken = Or(proposed.Lan.HookToken, stored.Lan.HookToken);
         if (proposed.HomeAssistant is { } ha && stored.HomeAssistant is { } oldHa)
             ha.Token = Or(ha.Token, oldHa.Token, SameAddress(ha.Url, oldHa.Url));
         if (proposed.Obs is { } obs && stored.Obs is { } oldObs)

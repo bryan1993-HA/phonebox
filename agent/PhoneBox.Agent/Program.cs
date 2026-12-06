@@ -495,7 +495,7 @@ app.MapPut("/api/settings", async (HttpRequest req, ConfigStore cfg, ControlDeck
         body = JsonSerializer.Serialize(proposed, ConfigStore.WriteOpts);
     // after the stored keys are back in: a webhook key equal to a Wi-Fi key that was left out counts too
     if (LanKeysShared(body))
-        return Results.BadRequest(new { error = "The Wi-Fi key and the webhook key must be different: make a new key for one of them" });
+        return Results.BadRequest(new { error = "The Wi-Fi key, the webhook key and the Claude Code hook key must be different: make a new key for one of them" });
     // the page never has the MQTT password, the Slack token, the Ollama key or the printers' keys and codes: a save without one keeps it
     // (a printer's only for the printer at the address it was saved for), an empty one removes it
     if (ConfigStore.KeepWriteOnly(proposed, cfg.Get()))
@@ -1210,34 +1210,66 @@ app.MapGet("/api/stream", async (HttpContext ctx, PushStore push, SessionMonitor
     }
 });
 
-// Claude Code PermissionRequest hook (local only): waits for Allow / Deny from the phone, prints nothing otherwise.
+// Claude Code's hooks come from this computer (the local port) or, with Settings › AI approvals › Claude Code on other
+// machines on, from another machine over the Wi-Fi port with the hook key only (Lan.AuthorizeRequest). RequestGate left
+// that machine's name for the card's label.
+static string? RemoteMachine(HttpContext ctx) => ctx.Items[ClaudeHook.RemoteMachineItem] as string;
+// a remote hook's answer counts only while the switch is still on: it may be turned off while the card waits
+static IResult HookOutput(object? output, HttpContext ctx, ConfigStore cfg) =>
+    output is null || (RemoteMachine(ctx) is not null && !cfg.Get().Claude.RemoteHooks) ? Results.Text("") : Results.Json(output);
+
+// Claude Code PermissionRequest hook: waits for Allow / Deny from the phone, prints nothing otherwise.
 app.MapPost(ClaudeHook.Endpoint, async (HttpRequest req, ConfigStore cfg, ApprovalStore approvals, SessionMonitor sessions) =>
 {
     JsonElement input;
     try { using var doc = await JsonDocument.ParseAsync(req.Body, cancellationToken: req.HttpContext.RequestAborted); input = doc.RootElement.Clone(); }
     catch (JsonException) { return Results.Text(""); }
-    var output = await ClaudeHook.HandleAsync(input, cfg, approvals, sessions, req.HttpContext.RequestAborted);
-    return output is null ? Results.Text("") : Results.Json(output);
+    var source = ClaudeHook.SourceFor(RemoteMachine(req.HttpContext));
+    var output = await ClaudeHook.HandleAsync(input, cfg, approvals, sessions, req.HttpContext.RequestAborted, source);
+    return HookOutput(output, req.HttpContext, cfg);
 });
-// Claude Code Stop hook (local only): with Reply from the phone on, waits for a typed reply, prints nothing otherwise.
+// Claude Code Stop hook: with Reply from the phone on, waits for a typed reply, prints nothing otherwise.
 app.MapPost(ClaudeHook.StopEndpoint, async (HttpRequest req, ConfigStore cfg, ApprovalStore approvals, SessionMonitor sessions) =>
 {
     JsonElement input;
     try { using var doc = await JsonDocument.ParseAsync(req.Body, cancellationToken: req.HttpContext.RequestAborted); input = doc.RootElement.Clone(); }
     catch (JsonException) { return Results.Text(""); }
-    var output = await ClaudeHook.HandleStopAsync(input, cfg, approvals, sessions, req.HttpContext.RequestAborted);
-    return output is null ? Results.Text("") : Results.Json(output);
+    var source = ClaudeHook.SourceFor(RemoteMachine(req.HttpContext));
+    var output = await ClaudeHook.HandleStopAsync(input, cfg, approvals, sessions, req.HttpContext.RequestAborted, source);
+    return HookOutput(output, req.HttpContext, cfg);
 });
-// Claude Code went on without the phone (answered in its own window): withdraw that card (local only)
+// Claude Code went on without the phone (answered in its own window): withdraw that card. A machine withdraws only the
+// cards labelled with its own name.
 app.MapPost(ClaudeHook.ContinuedEndpoint, async (HttpRequest req, ApprovalStore approvals) =>
 {
     try
     {
         using var doc = await JsonDocument.ParseAsync(req.Body, cancellationToken: req.HttpContext.RequestAborted);
-        ClaudeHook.Continued(doc.RootElement, approvals);
+        ClaudeHook.Continued(doc.RootElement, approvals, ClaudeHook.SourceFor(RemoteMachine(req.HttpContext)));
     }
     catch (JsonException) { }
     return Results.Text("");
+});
+// Settings › AI approvals › Claude Code on other machines (local only): what to put on the other machine. The hooks hold
+// no key; the page shows the key from the settings it already has.
+app.MapGet("/api/claude/remote", (ConfigStore cfg) =>
+{
+    var c = cfg.Get();
+    if (lanCert is null) return Results.Json(new { enabled = c.Claude.RemoteHooks, lan = false });
+    var pin = ClaudeHook.PublicKeyPin(lanCert);
+    var hosts = Lan.Addresses();
+    return Results.Json(new
+    {
+        enabled = c.Claude.RemoteHooks,
+        lan = true,
+        port = lanCfg.Port,
+        hosts,
+        pin,
+        keyFile = ClaudeHook.RemoteKeyFile,
+        // one snippet per address of this computer: the page offers the one the other machine can reach
+        snippets = hosts.Distinct().ToDictionary(h => h, h => ClaudeHook.RemoteHooksSnippet(h, lanCfg.Port, pin, c.Claude.TimeoutSec)
+            .ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping })),
+    });
 });
 app.MapGet("/api/claude/hook", (ConfigStore cfg) =>
 {
@@ -1697,8 +1729,9 @@ public partial class Program
     }
 
     /// <summary>
-    /// True when settings JSON gives the phone key and the webhook key the same value: every webhook sender would then
-    /// hold the phone's key (Lan.AuthorizeRequest no longer trusts it as one). Checked on the settings page's save
+    /// True when settings JSON gives two of the phone key, the webhook key and the Claude Code hook key the same value:
+    /// every webhook sender would then hold the phone's key (Lan.AuthorizeRequest no longer trusts it as one), or a hook
+    /// machine the webhook key or the phone's. Checked on the settings page's save
     /// only, so other writes (a Note from the phone) still go through on a config that was edited by hand.
     /// </summary>
     internal static bool LanKeysShared(string json)
@@ -1707,21 +1740,24 @@ public partial class Program
         {
             using var doc = JsonDocument.Parse(json, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
             if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
-            string? token = null, webhook = null;
+            string? token = null, webhook = null, hook = null;
             // last-wins for repeated members, like ConfigStore.Save; blank keys are replaced by new ones there
             foreach (var prop in doc.RootElement.EnumerateObject())
             {
                 if (!prop.Name.Equals("lan", StringComparison.OrdinalIgnoreCase)) continue;
-                token = webhook = null;
+                token = webhook = hook = null;
                 if (prop.Value.ValueKind != JsonValueKind.Object) continue;
                 foreach (var lp in prop.Value.EnumerateObject())
                 {
                     var text = lp.Value.ValueKind == JsonValueKind.String ? lp.Value.GetString() : null;
                     if (lp.Name.Equals("token", StringComparison.OrdinalIgnoreCase)) token = text;
                     else if (lp.Name.Equals("webhookToken", StringComparison.OrdinalIgnoreCase)) webhook = text;
+                    else if (lp.Name.Equals("hookToken", StringComparison.OrdinalIgnoreCase)) hook = text;
                 }
             }
-            return !string.IsNullOrWhiteSpace(token) && string.Equals(token, webhook, StringComparison.Ordinal);
+            // the Claude hook key may equal neither: each opens its own paths, and a shared value would open both
+            static bool Same(string? a, string? b) => !string.IsNullOrWhiteSpace(a) && string.Equals(a, b, StringComparison.Ordinal);
+            return Same(token, webhook) || Same(hook, token) || Same(hook, webhook);
         }
         catch (JsonException) { }
         return false;

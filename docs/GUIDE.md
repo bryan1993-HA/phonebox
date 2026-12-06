@@ -700,6 +700,31 @@ PhoneBox leaves it, and the file it points to, alone and says so, and the hooks 
 distro. *Remove hook* rewrites only a file that has PhoneBox's hooks; any other file, an empty one too, stays exactly
 as it is.
 
+**Claude Code on another machine** (a home server, a NAS, a VM, a Raspberry Pi; Linux or macOS with `curl`): turn on
+**Also take permission prompts and replies from Claude Code on other machines** (next to the Claude Code options; off
+by default) and **Wi-Fi & Tailscale** in General, and save. The settings then show what to do on the other machine:
+
+1. Run the one-line command they give (*click to copy*): it writes the **hook key** to `~/.claude/phonebox-hook.key`,
+   readable only by you (`umask 077`), as an `Authorization: Bearer …` line.
+2. Add the hooks they show to that machine's `~/.claude/settings.json` (next to any hooks you already have). Pick the
+   address the other machine reaches this computer at (the Wi-Fi one, or the Tailscale one from outside).
+
+The hooks are the same ones *Install hook* writes here, but they go to the Wi-Fi port over HTTPS. `curl` checks this
+computer's certificate against the key pinned in the hooks (`--pinnedpubkey`; `-k` only skips the certificate
+authority check, which a self-signed certificate has none of), so another machine on the network cannot pose as this
+computer to get the key. The key is read from the file (`-H @file`): it is never in the hooks, in `settings.json` or
+on a command line. The cards say which machine they come from (**Claude Code · nas**, from the machine's host name);
+cards are withdrawn per machine, so one machine never takes another's cards away. With this computer off or out of
+reach, the hooks give up at once and Claude Code there asks in its own terminal as usual.
+
+The hook key is a third key, next to the phone's Wi-Fi key and the webhook key, and it opens only the three Claude Code
+hook endpoints: never the panel API, the settings, the webhooks, or any other agent's hooks. It is accepted only in the
+`Authorization` header (never in `?token=`), only while the option is on, and never when it has the same value as one
+of the other keys. The phone's key and the webhook key do not open the hook endpoints. *New key* (and save) makes a new
+one: run step 1 again on each machine. Turning the option off refuses the hooks at once, and an answer given on the
+phone after that is dropped. Do not forward the agent's local port (`8765`, e.g. with `ssh -R`) to reach it from
+another machine instead: that port trusts every program that reaches it with the whole local API.
+
 WorkBuddy has its own controls under **Settings › General › AI coding agent permission prompts**.
 Turn on **Ask on the phone** in the WorkBuddy section. Enable **Allow WorkBuddy approvals on the phone**
 in an AI sessions widget on an enabled page. Save the settings, then click **Install hook** in the WorkBuddy

@@ -32,20 +32,41 @@ public static class ClaudeHook
     public const string ContinuedEndpoint = "/api/hooks/claude/continued";
     internal static readonly string[] ContinuedEvents = ["PostToolUse", "Stop", "UserPromptSubmit"];
 
-    public static int Continued(JsonElement input, ApprovalStore approvals)
+    /// <summary>The key under which <see cref="RequestGate"/> leaves the machine name of a hook from another machine.</summary>
+    internal const string RemoteMachineItem = "PhoneBox.ClaudeRemoteMachine";
+    internal const string Source = "Claude Code";
+
+    /// <summary>
+    /// The machine name a remote hook sends (X-PhoneBox-Machine, its host name), cut down to what a host name holds:
+    /// letters, digits, '.', '-' and '_', at most 32. Anything else, or nothing, reads "another machine". It only labels
+    /// the card; it is not trusted for anything.
+    /// </summary>
+    internal static string MachineLabel(string? sent)
+    {
+        var clean = new string((sent ?? "").Trim().Where(ch => char.IsAsciiLetterOrDigit(ch) || ch is '.' or '-' or '_').Take(32).ToArray());
+        return clean.Trim('.', '-', '_') is { Length: > 0 } name ? name : "another machine";
+    }
+
+    /// <summary>
+    /// The card's source: "Claude Code" for Claude Code on this computer (and in WSL), "Claude Code · name" for a hook
+    /// from another machine. Cards are withdrawn by source and session, so a remote machine never withdraws a local card.
+    /// </summary>
+    internal static string SourceFor(string? machine) => machine is null ? Source : $"{Source} · {machine}";
+
+    public static int Continued(JsonElement input, ApprovalStore approvals, string source = Source)
     {
         if (input.ValueKind != JsonValueKind.Object) return 0;
         var session = Str(input, "session_id") ?? "";
         if (session.Length == 0) return 0;
         // Stop runs this hook and the reply hook side by side: the reply card the other one is putting up stays
-        if (Str(input, "hook_event_name") == "Stop") return approvals.Withdraw("Claude Code", session, exceptTool: ReplyTitle);
-        if (Str(input, "hook_event_name") != "PostToolUse") return approvals.Withdraw("Claude Code", session);
+        if (Str(input, "hook_event_name") == "Stop") return approvals.Withdraw(source, session, exceptTool: ReplyTitle);
+        if (Str(input, "hook_event_name") != "PostToolUse") return approvals.Withdraw(source, session);
         var tool = Str(input, "tool_name") ?? "a tool";
         var ti = input.TryGetProperty("tool_input", out var t) && t.ValueKind == JsonValueKind.Object ? t : default;
         // the same title and detail DecideAsync put on the card. There is no request id to match: two identical
         // requests pending in one session (parallel identical Bash calls) are both withdrawn here, and the second one
         // is answered in the terminal as usual
-        return approvals.Withdraw("Claude Code", session, ToolTitle(tool), tool == "AskUserQuestion" ? QuestionDetail(ti) : Detail(tool, ti));
+        return approvals.Withdraw(source, session, ToolTitle(tool), tool == "AskUserQuestion" ? QuestionDetail(ti) : Detail(tool, ti));
     }
 
     /// <summary>
@@ -57,24 +78,27 @@ public static class ClaudeHook
     public const string StopEndpoint = "/api/hooks/claude/stop";
     internal const string ReplyTitle = "Claude finished: reply";
 
-    public static async Task<object?> HandleStopAsync(JsonElement input, ConfigStore cfg, ApprovalStore approvals, SessionMonitor? sessions, CancellationToken aborted)
+    public static async Task<object?> HandleStopAsync(JsonElement input, ConfigStore cfg, ApprovalStore approvals, SessionMonitor? sessions,
+        CancellationToken aborted, string source = Source)
     {
         var c = cfg.Get().Claude;
         if (!c.ReplyOnStop) return null;
-        if (c.OnlyWhenAway && Idle.Seconds() < 60) { approvals.Skipped("Claude Code", "the computer is in use (Only when I am away)"); return null; }
-        var reply = await AskReplyAsync(input, c, approvals, sessions, aborted);
+        if (c.OnlyWhenAway && Idle.Seconds() < 60) { approvals.Skipped(source, "the computer is in use (Only when I am away)"); return null; }
+        var reply = await AskReplyAsync(input, c, approvals, sessions, aborted, source);
         return reply is null ? null : new { decision = "block", reason = reply };
     }
 
     /// <summary>Puts the reply card up and waits for it: the typed reply, or null without one (Done, no phone, the time
     /// ran out). The reply itself is never logged.</summary>
-    internal static async Task<string?> AskReplyAsync(JsonElement input, ClaudeConfig c, ApprovalStore approvals, SessionMonitor? sessions, CancellationToken aborted)
+    internal static async Task<string?> AskReplyAsync(JsonElement input, ClaudeConfig c, ApprovalStore approvals, SessionMonitor? sessions,
+        CancellationToken aborted, string source = Source)
     {
         if (input.ValueKind != JsonValueKind.Object) return null;
         var sessionId = Str(input, "session_id") ?? "";
         if (sessionId.Length == 0) return null;
         var cwd = (Str(input, "cwd") ?? "").Trim();
-        var session = sessions?.Snapshot().FirstOrDefault(s => s.Id == "claude:" + sessionId);
+        // a session on another machine is not one this computer watches: its project is the folder name
+        var session = source == Source ? sessions?.Snapshot().FirstOrDefault(s => s.Id == "claude:" + sessionId) : null;
         var project = session?.Name ?? ProjectName(cwd);
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         // Claude's last reply is the text Show the conversation guards, so it goes to the phone only with that switch on.
@@ -82,7 +106,7 @@ public static class ClaudeHook
         var last = c.ShareConversation ? Str(input, "last_assistant_message")?.Trim() : null;
         var detail = last is { Length: > 0 } ? (last.Length > 3000 ? last[..3000] + "…" : last)
             : "Claude Code finished its turn. Type what it should do next, or let this card go.";
-        var a = new Approval(ApprovalStore.NewId(), "Claude Code", sessionId, project, cwd.Length <= 1000 ? cwd : "…" + cwd[^999..],
+        var a = new Approval(ApprovalStore.NewId(), source, sessionId, project, cwd.Length <= 1000 ? cwd : "…" + cwd[^999..],
             ReplyTitle, detail, null, now, now + Math.Clamp(c.TimeoutSec, 10, 3600) * 1000L, "question", Custom: true, Reply: true);
         var answer = await approvals.AskAsync(a, aborted);
         // Done completes the card with no answer (see ApprovalStore.Decide), so any text here is a reply, even "skip"
@@ -90,9 +114,11 @@ public static class ClaudeHook
     }
 
     /// <summary>Handles one hook call; returns the JSON for the hook to print, or null for "no decision".</summary>
-    public static async Task<object?> HandleAsync(JsonElement input, ConfigStore cfg, ApprovalStore approvals, SessionMonitor sessions, CancellationToken aborted)
-        => await HandlePermissionAsync(input, cfg, approvals, sessions, aborted, "Claude Code", "claude:", allowQuestions: true,
-            answerQuestions: true);
+    public static async Task<object?> HandleAsync(JsonElement input, ConfigStore cfg, ApprovalStore approvals, SessionMonitor sessions,
+        CancellationToken aborted, string source = Source)
+        // a session on another machine is not one this computer watches, so no session prefix to look it up by
+        => await HandlePermissionAsync(input, cfg, approvals, sessions, aborted, source, source == Source ? "claude:" : null,
+            allowQuestions: true, answerQuestions: true);
 
     internal static async Task<object?> HandleWorkBuddyAsync(JsonElement input, ConfigStore cfg, ApprovalStore approvals,
         SessionMonitor sessions, CancellationToken aborted, string? homeDir = null)
@@ -465,6 +491,60 @@ public static class ClaudeHook
             ["command"] = HookCommand(port, StopEndpoint, windows) + " || exit 0",
             ["timeout"] = Math.Clamp(timeoutSec, 10, 3600) + 15,
         });
+
+    // ---------------------------------------------------------------- Claude Code on another machine
+
+    /// <summary>The file on the other machine that holds the hook key, as one "Authorization: Bearer …" header line.</summary>
+    internal const string RemoteKeyFile = "~/.claude/phonebox-hook.key";
+
+    /// <summary>
+    /// The public key pin curl checks (--pinnedpubkey): the SHA-256 of the certificate's SubjectPublicKeyInfo, in base64.
+    /// With it another machine on the network cannot pose as this computer and get the hook key.
+    /// </summary>
+    internal static string PublicKeyPin(System.Security.Cryptography.X509Certificates.X509Certificate2 cert) =>
+        "sha256//" + Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(cert.PublicKey.ExportSubjectPublicKeyInfo()));
+
+    /// <summary>
+    /// One hook command for Claude Code on another machine (Linux or macOS; sh). Over the Wi-Fi port's TLS with the
+    /// certificate's key pinned (-k only skips the CA check, the pin is still enforced); the key is read from a file
+    /// (-H @file), so it is never in the command line or in settings.json; the machine's host name labels the card.
+    /// "|| exit 0": with this computer off or unreachable Claude Code goes on as usual, and a permission prompt is asked
+    /// on that machine.
+    /// </summary>
+    internal static string RemoteHookCommand(string host, int port, string pin, string endpoint, int maxTime)
+    {
+        var target = host.Contains(':') ? $"[{host}]" : host; // an IPv6 address
+        return $"curl -s --noproxy '*' --max-time {maxTime} -k --pinnedpubkey '{pin}' -X POST https://{target}:{port}{endpoint}"
+            + $" -H @\"$HOME/.claude/phonebox-hook.key\" -H \"X-PhoneBox-Machine: $(hostname)\" -H \"Content-Type: application/json\" --data-binary @- || exit 0";
+    }
+
+    /// <summary>
+    /// The "hooks" section to put in ~/.claude/settings.json on the other machine: the same events and times to wait as
+    /// Install writes here. It holds no key.
+    /// </summary>
+    internal static JsonObject RemoteHooksSnippet(string host, int port, string pin, int timeoutSec)
+    {
+        var wait = Math.Clamp(timeoutSec, 10, 3600) + 15;
+        JsonObject Hook(string endpoint, int maxTime, int timeout) => new()
+        {
+            ["type"] = "command",
+            ["command"] = RemoteHookCommand(host, port, pin, endpoint, maxTime),
+            ["timeout"] = timeout,
+        };
+        JsonArray Group(JsonObject hook, string? matcher) => new(matcher is null
+            ? new JsonObject { ["hooks"] = new JsonArray(hook) }
+            : new JsonObject { ["matcher"] = matcher, ["hooks"] = new JsonArray(hook) });
+        var hooks = new JsonObject
+        {
+            ["PermissionRequest"] = Group(Hook(Endpoint, 3600, wait), "*"),
+            ["PostToolUse"] = Group(Hook(ContinuedEndpoint, 3, 10), "*"),
+            ["UserPromptSubmit"] = Group(Hook(ContinuedEndpoint, 3, 10), null),
+            ["Stop"] = new JsonArray(
+                new JsonObject { ["hooks"] = new JsonArray(Hook(ContinuedEndpoint, 3, 10)) },
+                new JsonObject { ["hooks"] = new JsonArray(Hook(StopEndpoint, 3600, wait)) }),
+        };
+        return new JsonObject { ["hooks"] = hooks };
+    }
 
     private static void ConfigureEvent(JsonObject hooks, string ev, string endpoint, bool install, JsonObject hook)
     {

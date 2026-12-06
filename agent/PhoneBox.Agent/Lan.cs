@@ -203,11 +203,29 @@ public static class Lan
         return id.Length > 0 && !id.Contains('/') && !id.Equals("history", StringComparison.OrdinalIgnoreCase);
     }
 
-    internal enum LanAccess { Denied, Phone, Webhook, PairingClaim }
+    /// <summary>
+    /// Claude Code's own hooks, for Claude Code on another machine (<see cref="ClaudeConfig.RemoteHooks"/>): the permission
+    /// prompt, the reply card and the withdrawal. They are not on <see cref="AllowedOverLan"/>: the phone's key and the
+    /// webhook key never open them, only <see cref="LanConfig.HookToken"/> does.
+    /// </summary>
+    public static bool IsRemoteHook(PathString path) =>
+        path == ClaudeHook.Endpoint || path == ClaudeHook.StopEndpoint || path == ClaudeHook.ContinuedEndpoint;
 
-    internal static LanAccess AuthorizeRequest(LanConfig lan, string method, PathString path, string origin, string? authorization, string? queryToken)
+    internal enum LanAccess { Denied, Phone, Webhook, PairingClaim, Hook }
+
+    internal static LanAccess AuthorizeRequest(LanConfig lan, string method, PathString path, string origin, string? authorization,
+        string? queryToken, bool remoteHooks = false)
     {
-        if (!lan.Enabled || origin != "" || !AllowedOverLan(path)) return LanAccess.Denied;
+        if (!lan.Enabled || origin != "") return LanAccess.Denied;
+        // A hook carries the command and paths Claude Code asks about and gets an answer back, so: a POST, the hook key in
+        // the Authorization header only (URLs end up in logs), only with the switch on, and never a value another key has
+        if (IsRemoteHook(path))
+            return remoteHooks && method == "POST" && !string.IsNullOrEmpty(lan.HookToken)
+                && !string.Equals(lan.HookToken, lan.Token, StringComparison.Ordinal)
+                && !string.Equals(lan.HookToken, lan.WebhookToken, StringComparison.Ordinal)
+                && Matches(authorization, lan.HookToken)
+                ? LanAccess.Hook : LanAccess.Denied;
+        if (!AllowedOverLan(path)) return LanAccess.Denied;
         // A hand-edited config can give both keys the same value. Every webhook sender then holds the phone key too,
         // and the agent cannot tell them apart, so that value is not trusted as a phone key until one of them changes.
         var sharedKey = string.Equals(lan.Token, lan.WebhookToken, StringComparison.Ordinal);

@@ -470,6 +470,11 @@ public sealed class LanConfig
     public string? Token { get; set; }
     /// <summary>Separate key for the webhook API from other machines (push/notify/goto/refresh only). May appear in URLs.</summary>
     public string? WebhookToken { get; set; }
+    /// <summary>
+    /// Separate key for Claude Code's hooks on another machine (<see cref="ClaudeConfig.RemoteHooks"/>): it opens only the
+    /// three Claude Code hook endpoints, only in the Authorization header (never in a URL), and only while that switch is on.
+    /// </summary>
+    public string? HookToken { get; set; }
 }
 
 public sealed class UpdateConfig
@@ -509,6 +514,11 @@ public sealed class ClaudeConfig
     /// <summary>Windows: also show the Claude Code sessions (and use the sign-in for the quota, when Windows has none)
     /// of the running WSL distros' default users. A stopped distro is never started for it (off by default).</summary>
     public bool WatchWsl { get; set; }
+    /// <summary>Also take permission, reply and withdrawal hooks from Claude Code on other machines (a server over SSH, a
+    /// container, a VM): over the Wi-Fi port's TLS, with <see cref="LanConfig.HookToken"/> only. A card from there is
+    /// labelled with that machine. Another machine could then put cards on the phone, so it stays off until you turn it on.</summary>
+    [JsonConverter(typeof(OptInBoolJsonConverter))]
+    public bool RemoteHooks { get; set; }
     /// <summary>Other Claude Code config folders (CLAUDE_CONFIG_DIR) whose sign-ins get a quota card each, next to
     /// ~/.claude. Read only, like the default one. Paths stay on this computer; the phone only sees the labels.</summary>
     public ClaudeCredentialDir[] ExtraCredentialDirs { get; set; } = [];
@@ -1356,6 +1366,7 @@ public sealed partial class ConfigStore(string path)
         c.Lan.Port = Math.Clamp(c.Lan.Port, 1024, 65535);
         if (string.IsNullOrWhiteSpace(c.Lan.Token)) c.Lan.Token = NewToken();
         if (string.IsNullOrWhiteSpace(c.Lan.WebhookToken)) c.Lan.WebhookToken = NewToken();
+        if (string.IsNullOrWhiteSpace(c.Lan.HookToken)) c.Lan.HookToken = NewToken();
         c.Night.Brightness = Math.Clamp(c.Night.Brightness, 0.01, 1);
         c.Night.Torch = c.Night.Torch?.Trim().ToLowerInvariant() switch { "flash" => "flash", "screen" => "screen", _ => "off" };
         if (!NightConfig.TorchMinutes.Contains(c.Night.TorchMin)) c.Night.TorchMin = 5;
@@ -1738,7 +1749,8 @@ public sealed partial class ConfigStore(string path)
             var onDisk = JsonSerializer.Deserialize<AgentConfig>(File.ReadAllText(path), ReadOpts);
             var damagedIcons = (onDisk?.Pages ?? []).Any(p => p is not null && IconText.Repair(p.Icon) != p.Icon)
                 || (onDisk?.Shortcuts ?? []).Any(s => s is not null && IconText.Repair(s.Icon) != s.Icon);
-            if (!damagedIcons && onDisk?.Lan?.Token == c.Lan.Token && onDisk?.Lan?.WebhookToken == c.Lan.WebhookToken) return;
+            if (!damagedIcons && onDisk?.Lan?.Token == c.Lan.Token && onDisk?.Lan?.WebhookToken == c.Lan.WebhookToken
+                && onDisk?.Lan?.HookToken == c.Lan.HookToken) return;
         }
         catch { }
         Save(JsonSerializer.Serialize(c, WriteOpts), version);
